@@ -1,0 +1,720 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DXP1 tool</title>
+<meta name="description" content="Read, save and send DX7 banks, set the receive channel and USB audio level, and store voices on an SP-1 running DXP1, over Web MIDI.">
+<style>
+/* DXP1's SysEx protocol.
+ * Everything the page sends is one of:
+ *   F0 7D 01 01 <0-16> F7      receive channel (0 = omni)
+ *   F0 7D 01 02 00 F7          store the edit buffer over the current program
+ *   F0 7D 01 03 <0-6> F7       USB audio level, 0 to -18 dB in 3 dB steps (2 = -6 dB)
+ *   F0 43 20 09 F7             bank dump request   -> 4104 B reply
+ *   F0 43 20 00 F7             voice dump request  -> 163 B reply (edit buffer)
+ *   a 4104 B bank or 163 B voice dump, validated first
+ */
+:root {
+  --case: #2b2724;
+  --panel: #36312d;
+  --panel-2: #413b36;
+  --rule: #4d4640;
+  --ink: #ebe6dc;
+  --muted: #a89f93;
+  --teal: #7db3a5;
+  --teal-ink: #16302a;
+  --maroon: #a4545a;
+  --lcd: #aebb8c;
+  --lcd-dim: #97a578;
+  --lcd-ink: #1f2917;
+  --ok: #8fc79a;
+  --bad: #e38b86;
+  --focus: #f0d78a;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --case: #d8d2c8;
+    --panel: #e9e5dd;
+    --panel-2: #f3f0ea;
+    --rule: #c6bfb3;
+    --ink: #29241f;
+    --muted: #6a6157;
+    --teal: #3e7d6f;
+    --teal-ink: #f3f0ea;
+    --maroon: #8d3b41;
+    --ok: #2f7a45;
+    --bad: #a8322c;
+    --focus: #8a6a10;
+  }
+}
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="light"] {
+  --case: #d8d2c8; --panel: #e9e5dd; --panel-2: #f3f0ea; --rule: #c6bfb3;
+  --ink: #29241f; --muted: #6a6157; --teal: #3e7d6f; --teal-ink: #f3f0ea;
+  --maroon: #8d3b41; --ok: #2f7a45; --bad: #a8322c; --focus: #8a6a10;
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--case);
+  color: var(--ink);
+  font: 400 17px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.wrap { max-width: 980px; margin: 0 auto; padding: 28px 16px 64px; }
+
+header.top {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: 8px 24px; margin-bottom: 18px;
+}
+h1 { font-size: 30px; font-weight: 600; letter-spacing: .01em; margin: 0; }
+h1 small { font-weight: 400; color: var(--muted); font-size: 18px; margin-left: 6px; }
+h2 { font-size: 21px; font-weight: 600; margin: 0 0 4px; }
+p { margin: 0 0 10px; }
+.muted { color: var(--muted); }
+
+/* ---- connection ---- */
+.conn { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.lamp {
+  width: 11px; height: 11px; border-radius: 50%;
+  background: var(--rule); box-shadow: inset 0 0 0 1px rgba(0,0,0,.25);
+}
+.lamp.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.lamp.err { background: var(--bad); }
+#connText { color: var(--muted); }
+select {
+  font: inherit; color: var(--ink); background: var(--panel-2);
+  border: 1px solid var(--rule); border-radius: 3px; padding: 4px 6px;
+}
+
+/* ---- the LCD: the device's own voice of what it holds ---- */
+.lcd {
+  background: var(--lcd);
+  color: var(--lcd-ink);
+  border-radius: 4px;
+  box-shadow: inset 0 2px 0 rgba(0,0,0,.18), inset 0 0 0 1px rgba(0,0,0,.2);
+  padding: 12px 16px;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 22px; line-height: 1.25;
+  display: grid; grid-template-columns: 1fr auto; gap: 2px 16px;
+  margin-bottom: 22px;
+}
+.lcd .dim { color: rgba(31,41,23,.55); }
+.lcd button {
+  grid-row: 1 / span 2; grid-column: 2; align-self: center;
+}
+
+/* ---- panel sections ---- */
+section.panel {
+  background: var(--panel);
+  border-top: 3px solid var(--rule);
+  padding: 18px 18px 20px;
+  margin-bottom: 18px;
+}
+section.panel.bank { border-top-color: var(--teal); }
+section.panel.send { border-top-color: var(--maroon); }
+.head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px 20px; margin-bottom: 12px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ondevice { margin: 14px 0 0; padding: 10px 14px; background: var(--panel-2); border-left: 3px solid var(--rule); }
+.ondevice h3 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+.ondevice ul { margin: 0; padding-left: 1.2em; }
+.ondevice li { margin: 2px 0; }
+
+/* ---- membrane buttons ---- */
+button {
+  font: 500 16px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--ink); background: var(--panel-2);
+  border: 1px solid var(--rule); border-bottom-width: 3px; border-radius: 3px;
+  padding: 9px 14px 8px; cursor: pointer;
+}
+button:hover:not(:disabled) { filter: brightness(1.08); }
+button:active:not(:disabled) { border-bottom-width: 1px; transform: translateY(2px); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button.primary { background: var(--teal); color: var(--teal-ink); border-color: rgba(0,0,0,.25); }
+button.danger { background: var(--maroon); color: #f6ece9; border-color: rgba(0,0,0,.25); }
+.lcd button { background: rgba(31,41,23,.12); color: var(--lcd-ink); border-color: rgba(31,41,23,.35); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* ---- the 32 voices: the DX7's row of numbered membrane keys ---- */
+.voices {
+  display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px;
+  counter-reset: v;
+}
+.voice {
+  position: relative;
+  background: var(--lcd-dim);
+  color: var(--lcd-ink);
+  border-radius: 3px;
+  padding: 21px 7px 7px;
+  min-height: 54px;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 15px; line-height: 1.1;
+  white-space: pre; overflow: hidden; text-overflow: clip;
+  box-shadow: inset 0 0 0 1px rgba(0,0,0,.18);
+}
+.voice::before {
+  content: attr(data-n);
+  position: absolute; top: 3px; left: 6px;
+  font: 600 12px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: rgba(31,41,23,.6);
+}
+.voice.empty { background: var(--panel-2); color: var(--muted); box-shadow: inset 0 0 0 1px var(--rule); }
+.voice.empty::before { color: var(--muted); }
+.voice.diff { box-shadow: inset 0 0 0 2px var(--bad); }
+.voices.lit .voice { animation: light .28s ease-out both; animation-delay: calc(var(--i) * 14ms); }
+@keyframes light { from { background: var(--panel-2); color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .voices.lit .voice { animation: none; } }
+
+/* ---- send ---- */
+.drop {
+  display: block; position: relative;
+  border: 2px dashed var(--rule); border-radius: 4px;
+  padding: 18px; text-align: center; color: var(--muted);
+  cursor: pointer; margin-bottom: 12px;
+}
+.drop.over { border-color: var(--teal); color: var(--ink); }
+.drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.verdict { margin: 0 0 12px; padding-left: 12px; border-left: 3px solid var(--rule); }
+.verdict.ok { border-left-color: var(--ok); }
+.verdict.bad { border-left-color: var(--bad); }
+.verdict strong { font-weight: 600; }
+#fileVoices { margin-bottom: 12px; }
+
+/* ---- settings row ---- */
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.two section.panel { margin-bottom: 0; }
+.chans { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 10px 0 0; }
+.chans select { font-size: 17px; padding: 7px 8px; min-width: 11em; }
+#chanSent, #levelSent { color: var(--muted); }
+.two + section.panel { margin-top: 18px; }
+
+/* ---- log ---- */
+details.log { margin-top: 22px; }
+details.log summary { cursor: pointer; color: var(--muted); }
+#log {
+  margin: 8px 0 0; padding: 10px 12px; background: var(--panel);
+  font: 13px/1.5 ui-monospace, "SF Mono", Menlo, monospace; color: var(--muted);
+  max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+}
+#status { min-height: 1.45em; margin: 0 0 12px; }
+#status:empty { margin: 0; min-height: 0; }
+#status.ok { color: var(--ok); }
+#status.bad { color: var(--bad); }
+
+@media (max-width: 760px) {
+  .voices { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .two { grid-template-columns: 1fr; }
+  .two section.panel { margin-bottom: 0; }
+  .lcd { font-size: 19px; }
+}
+@media (max-width: 420px) {
+  .voice { font-size: 13px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+  <h1>DXP1 <small>bank and settings tool</small></h1>
+  <div class="conn">
+    <span class="lamp" id="lamp" aria-hidden="true"></span>
+    <span id="connText">Not connected</span>
+    <select id="portSel" hidden aria-label="MIDI port"></select>
+    <button id="connectBtn" class="primary">Connect</button>
+  </div>
+</header>
+
+<p id="status" role="status" aria-live="polite"></p>
+
+<div class="lcd" aria-label="Current voice">
+  <span id="lcd1">DXP1</span>
+  <span id="lcd2" class="dim">Connect to read the voice</span>
+  <button id="voiceBtn" disabled>Read voice</button>
+</div>
+
+<section class="panel bank" aria-labelledby="bankH">
+  <div class="head">
+    <div>
+      <h2 id="bankH">Bank on the SP-1</h2>
+      <p class="muted">The 32 voices in the bank slot that is active now. A DX7 bank has no name, so its voice names are how you recognise it.</p>
+    </div>
+    <div class="actions">
+      <button id="readBtn" disabled>Read bank</button>
+      <button id="saveBtn" disabled>Save as .syx</button>
+    </div>
+  </div>
+  <div class="voices" id="bankVoices"></div>
+  <div class="ondevice">
+    <h3>Changing bank and patch on the SP-1</h3>
+    <ul>
+      <li><strong>Bank:</strong> hold Play and press Track 1–4 for bank 1–4. Each bank comes back on the patch you last played in it.</li>
+      <li><strong>Patch:</strong> hold Play and press FWD for the next patch, RWD for the previous one. Patches 1–32 wrap around.</li>
+      <li><strong>Which bank is active:</strong> while Play is held, that bank’s Track LED blinks. The rest of the time one side LED shows it, with bank 1 at the bottom.</li>
+      <li><strong>Over MIDI:</strong> CC0 values 0–3 select bank 1–4, and program change 0–31 selects patch 1–32.</li>
+    </ul>
+    <p class="muted">“Read bank” reads whichever bank is active, so choose the bank on the SP-1 first.</p>
+  </div>
+</section>
+
+<section class="panel send" aria-labelledby="sendH">
+  <h2 id="sendH">Send a bank or voice</h2>
+  <p class="muted">A bank replaces every voice in the active slot and selects voice 1. A single voice replaces only what is playing now, and is lost at the next patch change unless you store it.</p>
+  <label class="drop" id="drop">
+    <input type="file" id="fileIn" accept=".syx,.SYX,.bin,application/octet-stream">
+    Drop a .syx file here, or choose one
+  </label>
+  <p class="verdict" id="verdict" hidden></p>
+  <div class="voices" id="fileVoices" hidden></div>
+  <div class="actions">
+    <button id="sendBtn" class="danger" disabled>Send to SP-1</button>
+  </div>
+</section>
+
+<section class="panel" aria-labelledby="chanH">
+  <h2 id="chanH">Receive channel</h2>
+  <p class="muted">The MIDI channel the SP-1 plays on. It starts on 7. The SP-1 cannot report its channel, so this page only knows what it sent.</p>
+  <div class="chans">
+    <select id="chanSel" aria-label="Receive channel"></select>
+    <button id="chanBtn" disabled>Set channel</button>
+    <span id="chanSent"></span>
+  </div>
+</section>
+
+<div class="two">
+  <section class="panel" aria-labelledby="storeH">
+    <h2 id="storeH">Store edited voice</h2>
+    <p class="muted">Writes the voice playing now over its own place in the bank, and saves the bank. There is no undo, so save the bank first if you may want the old voice back.</p>
+    <div class="actions"><button id="storeBtn" disabled>Store voice</button></div>
+    <div class="ondevice">
+      <h3>On the SP-1</h3>
+      <ul>
+        <li><strong>Store:</strong> hold Play and press Vol+. This does the same as the button above.</li>
+        <li><strong>Revert:</strong> hold Play and press Vol− to throw away unstored edits and go back to the stored voice. Revert cannot undo a store.</li>
+        <li>When the save finishes, the side row sweeps twice. If notes are still sounding, it waits until they stop.</li>
+        <li>Changing patch or bank, or switching off, loses an edit you have not stored. After changing bank, play a note before you store.</li>
+      </ul>
+    </div>
+  </section>
+  <section class="panel" aria-labelledby="levelH">
+    <h2 id="levelH">USB audio level</h2>
+    <p class="muted">How loud the SP-1 sounds when you record it on a computer over USB. The volume buttons only change the speaker and headphones, never this. It starts at −6 dB, which leaves room for loud chords; at 0 or −3 dB loud patches can clip, so raise it only for quiet ones. The SP-1 saves it, but cannot report it, so this page only knows what it sent. Needs firmware with USB audio.</p>
+    <div class="chans">
+      <select id="levelSel" aria-label="USB audio level"></select>
+      <button id="levelBtn" disabled>Set level</button>
+      <span id="levelSent"></span>
+    </div>
+  </section>
+</div>
+
+<details class="log">
+  <summary>MIDI log</summary>
+  <pre id="log"></pre>
+</details>
+
+</div>
+
+<script>
+"use strict";
+
+const BANK_LEN = 4096, BANK_MSG = 4104, VCED_LEN = 155, VOICE_MSG = 163, VOICE_LEN = 128;
+const $ = id => document.getElementById(id);
+
+let access = null, out = null, inp = null;
+let deviceBank = null;       // last 4104-byte bank read from the SP-1
+let pending = null;          // { kind, resolve, reject, timer }
+let rx = [];                 // SysEx bytes being assembled
+let fileMsg = null;          // validated message ready to send
+let fileKind = null;         // "bank" | "voice"
+
+/* ---------- pure helpers ---------- */
+
+const cks = body => (-body.reduce((a, b) => a + b, 0)) & 0x7F;
+
+function name10(bytes, off) {
+  let s = "";
+  for (let i = 0; i < 10; i++) {
+    const c = bytes[off + i];
+    s += (c >= 32 && c < 127) ? String.fromCharCode(c) : "?";
+  }
+  return s.replace(/\s+$/, "");
+}
+
+function bankNames(body) {
+  const names = [];
+  for (let v = 0; v < 32; v++) names.push(name10(body, v * VOICE_LEN + 118));
+  return names;
+}
+
+function wrapBank(body) {
+  const m = new Uint8Array(BANK_MSG);
+  m.set([0xF0, 0x43, 0x00, 0x09, 0x20, 0x00]);
+  m.set(body, 6);
+  m[6 + BANK_LEN] = cks(body);
+  m[BANK_MSG - 1] = 0xF7;
+  return m;
+}
+
+/* Returns {kind, msg, body, error, headerless}. */
+function checkFile(raw) {
+  if (raw.length === BANK_LEN) {
+    return { headerless: true, body: raw,
+      error: "This is a headerless bank: 32 packed voices with no SysEx header around them. " +
+             "The SP-1 needs the full 4104-byte dump. It can be sent with the header and checksum added." };
+  }
+  if (raw.length !== BANK_MSG && raw.length !== VOICE_MSG) {
+    return { error: `The file is ${raw.length} bytes. A DX7 bank is exactly 4104 bytes and a single voice 163.` };
+  }
+  if (raw[0] !== 0xF0 || raw[raw.length - 1] !== 0xF7)
+    return { error: "The file does not start with F0 and end with F7, so it is not a SysEx message." };
+  if (raw[1] !== 0x43)
+    return { error: `The manufacturer byte is ${hex(raw[1])}, not Yamaha's 43.` };
+  if (raw[2] >> 4 !== 0)
+    return { error: `Byte 2 is ${hex(raw[2])}. A bulk dump needs sub-status 0 (0n).` };
+  const fmt = [raw[3], raw[4], raw[5]].map(hex).join(" ");
+  let kind, n;
+  if (raw.length === BANK_MSG && fmt === "09 20 00") { kind = "bank"; n = BANK_LEN; }
+  else if (raw.length === VOICE_MSG && fmt === "00 01 1B") { kind = "voice"; n = VCED_LEN; }
+  else return { error: `The format bytes are ${fmt}. A bank needs 09 20 00 and a single voice 00 01 1B.` };
+  const body = raw.subarray(6, 6 + n);
+  if (cks(body) !== raw[6 + n]) return { error: "The checksum is wrong. The file is damaged." };
+  if (body.some(b => b & 0x80)) return { error: "The file contains bytes that are not 7-bit, which SysEx cannot carry." };
+  return { kind, msg: raw, body };
+}
+
+const hex = b => b.toString(16).toUpperCase().padStart(2, "0");
+
+/* ---------- UI ---------- */
+
+function log(line) {
+  const t = new Date().toTimeString().slice(0, 8);
+  const el = $("log");
+  el.textContent += `${t}  ${line}\n`;
+  el.scrollTop = el.scrollHeight;
+}
+
+function status(text, tone) {
+  const el = $("status");
+  el.textContent = text;
+  el.className = tone || "";
+}
+
+function renderVoices(el, names, diffs) {
+  el.innerHTML = "";
+  for (let i = 0; i < 32; i++) {
+    const d = document.createElement("div");
+    d.className = "voice" + (names ? "" : " empty") + (diffs && diffs.has(i) ? " diff" : "");
+    d.dataset.n = i + 1;
+    d.style.setProperty("--i", i);
+    d.textContent = names ? (names[i] || " ") : "—";
+    el.appendChild(d);
+  }
+  if (names) { el.classList.remove("lit"); void el.offsetWidth; el.classList.add("lit"); }
+}
+
+const chanName = v => v ? `Channel ${v}` : "Omni (every channel)";
+
+function fillChans() {
+  const sel = $("chanSel");
+  for (let v = 0; v <= 16; v++) {
+    const o = document.createElement("option");
+    o.value = v; o.textContent = chanName(v) + (v === 7 ? " (default)" : "");
+    sel.appendChild(o);
+  }
+  sel.value = 7;
+}
+
+/* F0 7D 01 03 <step> F7: step 0-6 is 0 to -18 dB. */
+const levelName = step => step ? `−${3 * step} dB` : "0 dB (loudest)";
+
+function fillLevels() {
+  const sel = $("levelSel");
+  for (let step = 0; step <= 6; step++) {
+    const o = document.createElement("option");
+    o.value = step; o.textContent = levelName(step) + (step === 2 ? " (default)" : "");
+    sel.appendChild(o);
+  }
+  sel.value = 2;
+}
+
+function setEnabled() {
+  const on = !!(out && inp);
+  for (const id of ["readBtn", "voiceBtn", "storeBtn"]) $(id).disabled = !on;
+  $("saveBtn").disabled = !deviceBank;
+  $("sendBtn").disabled = !(on && fileMsg);
+  $("chanBtn").disabled = !on;
+  $("levelBtn").disabled = !on;
+}
+
+/* ---------- MIDI ---------- */
+
+async function connect() {
+  if (!navigator.requestMIDIAccess) {
+    status("This browser has no Web MIDI. Use Chrome or Edge.", "bad");
+    return;
+  }
+  try {
+    access = await navigator.requestMIDIAccess({ sysex: true });
+  } catch (e) {
+    status("MIDI access was refused. The page needs SysEx permission: allow it in the site settings and connect again.", "bad");
+    $("lamp").className = "lamp err";
+    log(`requestMIDIAccess: ${e.name} ${e.message}`);
+    return;
+  }
+  access.onstatechange = () => pickPorts();
+  pickPorts(true);
+}
+
+function pickPorts(first) {
+  const outs = [...access.outputs.values()];
+  const sel = $("portSel");
+  const want = p => /dxp-?1|sp-?1/i.test(p.name);   // DXP1, or "SP-1 Dexed" on older firmware
+  const prev = out && out.name;
+  sel.innerHTML = "";
+  for (const p of outs) {
+    const o = document.createElement("option");
+    o.value = p.id; o.textContent = p.name;
+    sel.appendChild(o);
+  }
+  sel.hidden = outs.length < 2;
+  const choice = outs.find(p => p.name === prev) || outs.find(want) || outs[0];
+  if (choice) sel.value = choice.id;
+  usePort(choice ? choice.id : null, first);
+}
+
+function usePort(id, announce) {
+  if (inp) inp.onmidimessage = null;
+  out = id ? access.outputs.get(id) : null;
+  inp = null;
+  if (out) {
+    const ins = [...access.inputs.values()];
+    inp = ins.find(p => p.name === out.name) || ins.find(p => /dxp-?1|sp-?1/i.test(p.name)) || null;
+  }
+  if (inp) inp.onmidimessage = onMidi;
+
+  const ok = out && inp;
+  $("lamp").className = "lamp" + (ok ? " on" : "");
+  $("connText").textContent = ok ? out.name : (out ? `${out.name}: no reply port` : "No MIDI device found");
+  $("connectBtn").hidden = !!ok;
+  setEnabled();
+  if (ok) {
+    log(`using ${out.name}`);
+    if (announce) readVoice(true).then(() => readBank(true));
+  } else {
+    status("Plug the SP-1 in by USB and switch it on. It appears as “DXP1” (“SP-1 Dexed” on older firmware).", "bad");
+  }
+}
+
+function send(bytes, what) {
+  out.send(bytes);
+  log(`sent ${what} (${bytes.length} B)` + (bytes.length <= 8 ? ": " + [...bytes].map(hex).join(" ") : ""));
+}
+
+function onMidi(ev) {
+  for (const b of ev.data) {
+    if (b === 0xF0) rx = [b];
+    else if (rx.length) {
+      if (b >= 0xF8) continue;                  // real-time inside SysEx
+      if (b >= 0x80 && b !== 0xF7) { rx = []; continue; }
+      rx.push(b);
+      if (b === 0xF7) { gotSysex(new Uint8Array(rx)); rx = []; }
+    }
+  }
+}
+
+function gotSysex(m) {
+  log(`received SysEx (${m.length} B)`);
+  if (!pending) return;
+  const p = pending;
+  if (m[1] !== 0x43 || (m[2] >> 4) !== 0) return;
+  if (p.kind === "bank" && m.length === BANK_MSG && m[3] === 0x09) finish(p, m);
+  else if (p.kind === "voice" && m.length === VOICE_MSG && m[3] === 0x00) finish(p, m);
+}
+
+function finish(p, m) {
+  clearTimeout(p.timer);
+  pending = null;
+  const r = checkFile(m);
+  if (r.error) p.reject(new Error("The reply arrived damaged: " + r.error));
+  else p.resolve(r);
+}
+
+function request(kind) {
+  if (pending) return Promise.reject(new Error("Still waiting for the last reply."));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pending = null;
+      reject(new Error(`No ${kind} came back from the SP-1. Check it is running DXP1 and connected by USB.`));
+    }, kind === "bank" ? 5000 : 2500);
+    pending = { kind, resolve, reject, timer };
+    rx = [];
+    send(new Uint8Array([0xF0, 0x43, 0x20, kind === "bank" ? 0x09 : 0x00, 0xF7]),
+         kind === "bank" ? "bank request" : "voice request");
+  });
+}
+
+/* ---------- actions ---------- */
+
+async function readVoice(quiet) {
+  try {
+    const r = await request("voice");
+    $("lcd1").textContent = name10(r.body, 145) || "(no name)";
+    $("lcd2").textContent = "Voice playing now";
+    if (!quiet) status("Read the voice playing now.", "ok");
+  } catch (e) { status(e.message, "bad"); }
+}
+
+async function readBank(quiet) {
+  $("readBtn").disabled = true;
+  try {
+    const r = await request("bank");
+    deviceBank = r.msg;
+    renderVoices($("bankVoices"), bankNames(r.body));
+    if (!quiet) status("Read the bank from the SP-1.", "ok");
+    return r;
+  } catch (e) { status(e.message, "bad"); return null; }
+  finally { setEnabled(); }
+}
+
+function saveBank() {
+  if (!deviceBank) return;
+  const first = bankNames(deviceBank.subarray(6, 6 + BANK_LEN))[0] || "bank";
+  const safe = first.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-|-$/g, "") || "bank";
+  const d = new Date().toISOString().slice(0, 10);
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([deviceBank], { type: "application/octet-stream" }));
+  a.download = `dxp1-${safe}-${d}.syx`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  status(`Saved ${a.download}.`, "ok");
+}
+
+function showVerdict(text, tone) {
+  const v = $("verdict");
+  v.hidden = false;
+  v.className = "verdict " + tone;
+  v.innerHTML = text;
+}
+
+async function takeFile(file) {
+  const raw = new Uint8Array(await file.arrayBuffer());
+  fileMsg = null; fileKind = null;
+  $("fileVoices").hidden = true;
+  $("sendBtn").textContent = "Send to SP-1";
+  const r = checkFile(raw);
+  const nm = escapeHtml(file.name);
+
+  if (r.headerless) {
+    fileMsg = wrapBank(r.body); fileKind = "bank";
+    showVerdict(`<strong>${nm}</strong> is a headerless bank. The header and checksum will be added when it is sent.`, "ok");
+    renderVoices($("fileVoices"), bankNames(r.body));
+    $("fileVoices").hidden = false;
+  } else if (r.error) {
+    showVerdict(`<strong>${nm}</strong> cannot be sent. ${escapeHtml(r.error)}`, "bad");
+  } else if (r.kind === "bank") {
+    fileMsg = r.msg; fileKind = "bank";
+    showVerdict(`<strong>${nm}</strong> is a valid 32-voice bank.`, "ok");
+    renderVoices($("fileVoices"), bankNames(r.body));
+    $("fileVoices").hidden = false;
+  } else {
+    fileMsg = r.msg; fileKind = "voice";
+    showVerdict(`<strong>${nm}</strong> is a single voice, <strong>${escapeHtml(name10(r.body, 145))}</strong>.`, "ok");
+    $("sendBtn").textContent = "Send voice to SP-1";
+  }
+  if (fileKind === "bank") $("sendBtn").textContent = "Send bank to SP-1";
+  setEnabled();
+}
+
+async function sendFile() {
+  if (!fileMsg) return;
+  if (fileKind === "bank" &&
+      !confirm("Replace every voice in the SP-1's active bank slot with this bank?\n\n" +
+               "The bank there now is overwritten in flash. Save it first if you want to keep it."))
+    return;
+  $("sendBtn").disabled = true;
+  send(fileMsg, fileKind === "bank" ? "bank" : "voice");
+  status("Sent. Reading it back to check it arrived…");
+  await new Promise(r => setTimeout(r, 600));
+
+  try {
+    if (fileKind === "bank") {
+      const r = await request("bank");
+      deviceBank = r.msg;
+      const want = fileMsg.subarray(6, 6 + BANK_LEN), got = r.body;
+      const diffs = new Set();
+      for (let i = 0; i < BANK_LEN; i++) if (want[i] !== got[i]) diffs.add(Math.floor(i / VOICE_LEN));
+      renderVoices($("bankVoices"), bankNames(got), diffs);
+      if (diffs.size === 0)
+        status("Bank sent and checked: all 32 voices match. The SP-1 saves it to flash once nothing is sounding, and the side row sweeps twice.", "ok");
+      else
+        status(`Bank sent, but ${diffs.size} of 32 voices read back differently (outlined). Send it again.`, "bad");
+    } else {
+      const r = await request("voice");
+      const same = r.body.every((b, i) => b === fileMsg[6 + i]);
+      $("lcd1").textContent = name10(r.body, 145) || "(no name)";
+      $("lcd2").textContent = "Voice playing now";
+      status(same ? "Voice sent and checked. Store it to keep it past the next patch change."
+                  : "Voice sent, but it read back differently. Send it again.", same ? "ok" : "bad");
+    }
+  } catch (e) {
+    status("Sent, but the check failed. " + e.message, "bad");
+  } finally { setEnabled(); }
+}
+
+function setChannel() {
+  const v = Number($("chanSel").value);
+  send(new Uint8Array([0xF0, 0x7D, 0x01, 0x01, v, 0xF7]), v ? `receive channel ${v}` : "receive channel omni");
+  $("chanSent").textContent = `Last set: ${v ? v : "omni"}`;
+  status(v ? `Sent: play on channel ${v}. Notes on channel ${v} should now sound.`
+           : "Sent: play on every channel.", "ok");
+}
+
+function setLevel() {
+  const step = Number($("levelSel").value);
+  send(new Uint8Array([0xF0, 0x7D, 0x01, 0x03, step, 0xF7]), `USB audio level ${step ? -3 * step : 0} dB`);
+  $("levelSent").textContent = `Last set: ${levelName(step)}`;
+  status(`Sent: USB audio level ${levelName(step)}. Recordings over USB change level straight away; the speaker does not.`, "ok");
+}
+
+function store() {
+  if (!confirm("Store the voice playing now over its place in the active bank?\n\nThe voice there now is overwritten in flash, with no undo."))
+    return;
+  send(new Uint8Array([0xF0, 0x7D, 0x01, 0x02, 0x00, 0xF7]), "store");
+  status("Sent: store. It is saved once nothing is sounding, and the side row sweeps twice. If there is no sweep, a bank change was waiting for a note: play one, then store again.", "ok");
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+/* ---------- wiring ---------- */
+
+$("connectBtn").onclick = connect;
+$("portSel").onchange = e => usePort(e.target.value, true);
+$("readBtn").onclick = () => readBank(false);
+$("voiceBtn").onclick = () => readVoice(false);
+$("saveBtn").onclick = saveBank;
+$("sendBtn").onclick = sendFile;
+$("storeBtn").onclick = store;
+$("chanBtn").onclick = setChannel;
+$("levelBtn").onclick = setLevel;
+$("fileIn").onchange = e => e.target.files[0] && takeFile(e.target.files[0]);
+
+const drop = $("drop");
+drop.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", e => {
+  e.preventDefault(); drop.classList.remove("over");
+  if (e.dataTransfer.files[0]) takeFile(e.dataTransfer.files[0]);
+});
+
+renderVoices($("bankVoices"), null);
+fillChans();
+fillLevels();
+if (!navigator.requestMIDIAccess) status("This browser has no Web MIDI. Use Chrome or Edge.", "bad");
+
+</script>
+</body>
+</html>

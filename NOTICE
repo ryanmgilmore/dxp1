@@ -1,0 +1,72 @@
+DXP1
+Copyright (c) 2026 Ryan Gilmore
+
+DXP1 is licensed under the Apache License, Version 2.0 (see LICENSE), except
+where noted below. A DXP1 firmware image is a combination of DXP1's own code
+and the third-party work listed here, each under its own licence. The full
+licence texts are in THIRD-PARTY-LICENSES.txt.
+
+The built-in bank is 32 copies of the DX7 initial voice (INIT VOICE), written
+from the DX7's documented parameter defaults. DXP1 ships no factory voice data.
+
+
+msfa -- the DX7 FM engine, from desktop Dexed (github.com/asb2m10/dexed)
+  Copyright 2012, 2013 Google Inc.
+  Copyright 2016-2025 Pascal Gauthier
+  Copyright 2019 Jean Pierre Cimalando
+  Apache License 2.0.
+  Modified for DXP1: fixes for undefined behaviour, performance changes, and
+  single-precision arithmetic in place of two per-block double-precision steps
+  (so DXP1 is close to, but not bit-identical with, desktop Dexed); three
+  operator kernels translated to Cortex-M4 assembly; standard tuning only.
+  Dexed's GPL-3 plugin code is not used.
+
+feldd SP-1 firmware (github.com/bnjreece/feldd-sp1-firmware)
+  Copyright (c) 2026 Benjamin Reece
+  MIT License.
+  Its USB-MIDI, LED, control and button code is compiled in, with small
+  changes for DXP1; DXP1's power and watchdog code is ported from it.
+
+sp1-tape-looper (github.com/chattock/sp1-tape-looper)
+  Copyright (c) 2026 chattock
+  MIT License.
+  DXP1's codec and audio bring-up is ported from it. The CS42L42 start-up
+  sequence is Tim Knapen's (github.com/timknapen/SP-1-dev).
+
+SP-1 board definition (github.com/softmodded/marisko)
+  MIT License, as stated in that project's README.
+
+Zephyr RTOS (zephyrproject.org), as shipped in the nRF Connect SDK
+  Copyright The Zephyr Project contributors.
+  Apache License 2.0. A few Zephyr files carry other permissive licences:
+  getopt.c and fnmatch.c (BSD-3-Clause, The Regents of the University of
+  California; fnmatch.c also The FreeBSD Foundation).
+
+Nordic Semiconductor USB device driver (Zephyr's udc_nrf.c)
+  Copyright (c) 2021 Nordic Semiconductor ASA
+  Apache License 2.0.
+  Modified for DXP1: isochronous IN packets are sent from the interrupt.
+
+Nordic Semiconductor nrfx drivers and nRF52840 start-up code
+  Copyright (c) 2010-2026 Nordic Semiconductor ASA
+  BSD-3-Clause.
+
+Nordic Semiconductor nRF Connect SDK components: the nrf_cc310_platform
+library (binary), the hw_cc3xx driver, and the boot banner
+  Copyright (c) 2018-2024 Nordic Semiconductor ASA
+  LicenseRef-Nordic-5-Clause. Licensed for use only with a Nordic
+  Semiconductor integrated circuit; the SP-1's nRF52840 is one.
+
+Arm CMSIS (core headers)
+  Copyright Arm Limited
+  Apache License 2.0.
+
+picolibc, the C library (keithp.com/git/picolibc)
+  Copyright Keith Packard, The Newlib Project and many others.
+  Per-file permissive licences (BSD, MIT, Apache-2.0 and similar), collected
+  in full in THIRD-PARTY-LICENSES.txt.
+
+GCC runtime library (libgcc)
+  Copyright Free Software Foundation, Inc.
+  GPL-3.0 with the GCC Runtime Library Exception, which allows it to be
+  combined with DXP1 under DXP1's own terms.
